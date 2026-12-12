@@ -1,51 +1,98 @@
 # TapjackTester
 
-Ayrı-uygulamalı (farklı UID) tapjacking / overlay test aracı. **Yalnızca kendine ait ya da test etmeye yazılı olarak yetkili olduğun uygulamalarda kullan.**
+A separate-app (different UID) tapjacking / overlay test tool. **Use only on apps you own or are explicitly authorized in writing to test.**
 
-## Neden ayrı APK (Frida değil)
-`filterTouchesWhenObscured` korumasının dayandığı `FLAG_WINDOW_IS_OBSCURED` bayrağı, örten pencere **farklı bir uid'ye** aitse set edilir. Hedefin kendi process'ine (Frida) view eklemek aynı pencere / aynı uid olduğu için bu koşulu hiç oluşturmaz. Gerçek saldırıyı üretmenin tek yolu farklı uid'li ayrı bir uygulamadır — bu araç odur.
+## Why a separate APK (not Frida)
 
-## Derleme
-JDK 17 gerekir. Sonra:
+The `FLAG_WINDOW_IS_OBSCURED` flag that `filterTouchesWhenObscured` relies on is only set when the obscuring window belongs to a **different UID**. Injecting a view into the target's own process (Frida) is the same window / same UID, so it never produces that condition. The only way to reproduce the real attack is a separate app with a different UID — this tool is that app.
+
+## Building
+
+Requires JDK 17. Then:
 
 ```bash
-# Android Studio: File > Open > TapjackTester, sonra Run
-# veya komut satırı:
+# Android Studio: File > Open > TapjackTester, then Run
+# or from the command line:
 ./gradlew assembleDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-`assembleDebug` çıktısı debug anahtarıyla otomatik imzalıdır, direkt kurulur.
+The `assembleDebug` output is auto-signed with the debug key and installs directly.
 
-## Kullanım
-1. TapjackTester'ı aç, overlay iznini ver (bu izni **kullanıcının elle verdiğini** rapora not et — severity'yi etkiler).
-2. Hedef uygulamayı aç, dokunuşla sonuç doğuran hassas ekrana git.
-3. TapjackTester'a geçmeden hedef önde kalsın; "GEÇİREN overlay ekle"yi tetikleyip (pratikte bir servis/alarm ile gecikmeli tetikleyebilirsin) Y kaydırıcısıyla dekoyu hedefin gerçek butonunun üstüne hizala.
-4. Dekoya bas → hedef aksiyonu tetiklerse hijack doğrulandı.
+## Features / what each button does
 
-### Modlar
-- **GEÇİREN (pass-through):** `FLAG_NOT_TOUCHABLE`. Dekoy sadece görsel; dokunuş alttaki hedefe düşer. Eksik `filterTouchesWhenObscured`'ı kanıtlayan mod budur.
-- **YAKALAYAN (capturing):** overlay dokunuşu kendi alır (tam-örtme aldatma demosu).
+**1) Target app**
+"Select target app..." lists every installed app (`QUERY_ALL_PACKAGES` — not a Play policy concern since this tool is sideloaded, never published to the Play Store) so you don't have to type a package name by hand. The selection also triggers the evidence panel's static scan.
 
-## Doğrulama (kök neden kanıtı)
-Hedefi enstrümante edebiliyorsan (Frida ile kurban tarafında), obscured dokunuşun geldiğini ve yine de işlendiğini göster:
+**2) Manual overlay** (real attack flow: open the target first)
+1. Tap **"Add overlay — PASS-THROUGH"** or **"Add overlay — CAPTURING"**. The decoy appears, draggable, while TapjackTester is still in the foreground.
+2. Drag the decoy with your finger to where the target's real button will be.
+3. Tap **"✓ Lock position and go to target"**. The app automatically backgrounds itself (`moveTaskToBack`) — you never manually switch apps, matching how a real attacker app behaves — and returns you to the target. The decoy then reappears at the exact position you dragged it to, over the target app. Requires the Usage access permission (see below) so the service can detect that a different app came to the foreground.
+4. Tap the decoy → if the target's underlying action fires, the hijack is confirmed.
+
+"Remove overlay" takes it down immediately.
+
+**Y position slider**: coarse pre-drag alignment, in case the default drop point is far from where you need it.
+
+**3) Auto-trigger (realistic scenario)**
+- **"Auto mode: PASS-THROUGH / CAPTURING"** toggles which mode the next auto-triggered overlay uses.
+- **"Watch target → auto-add overlay on foreground"** starts `OverlayMonitorService`, which polls the foreground package via `UsageStatsManager` (~every 800ms) and adds the overlay by itself the moment the selected target app comes to the foreground — no need to return to TapjackTester or align anything manually.
+- **"Stop watching"** stops the service.
+
+This still isn't a fully "weaponized" attack chain — there's a visible notification (required by Android for foreground services) and the user had to manually grant Usage access. Its purpose is to remove manual-alignment risk and make testing repeatable/reliable, not to prove "the user won't notice."
+
+**4) Evidence (for screenshots)**
+"Refresh evidence" fills one screen with: timestamp, device/Android version, target package/version/targetSdk, the static scan result, confirmation that the overlay permission was granted manually, usage-access permission status, and the current overlay mode/position. Designed to be screenshotted straight into a report — "it's on screen," not "I said so."
+
+### Modes
+- **Pass-through:** `FLAG_NOT_TOUCHABLE`. The decoy is purely visual; the touch falls through to the target underneath. This is the mode that proves a missing `filterTouchesWhenObscured`.
+- **Capturing:** the overlay genuinely receives the touch (a full-occlusion deception demo).
+
+## Static scan (`ApkStaticScanner`) — important concept correction
+
+`android:filterTouchesWhenObscured` is **not an `AndroidManifest.xml` attribute.** It's applied to individual Views (usually a `Button` in a layout XML) and never appears in the manifest at all. So checking "is it in the manifest" is technically wrong.
+
+Instead, the app opens the target's APK (`ApplicationInfo.sourceDir`, no root needed to read another app's APK) and searches the raw bytes of its dex files + `resources.arsc` + compiled `res/*.xml` for the string `"filterTouchesWhenObscured"`. This is **only a heuristic with a real blind spot**:
+- **FOUND** → shows the protection is used somewhere in the code via a programmatic `setFilterTouchesWhenObscured()` call, but **doesn't prove it's active on the sensitive View** (it may be used on a different screen).
+- **NOT FOUND** → a **weak** negative signal, not proof of absence. The attribute is most often declared in layout XML as `android:filterTouchesWhenObscured="true"`; once the APK is compiled, this becomes binary XML and the attribute is stored as a numeric resource ID (`0x01010314`), not by name — so the scan can never see it. "Not found" only means "not called programmatically."
+
+**For a definitive answer, reverse engineering is required:**
+1. Decompile the APK with `jadx-gui` or `apktool d <apk>` (both turn binary XML back into human-readable XML).
+2. Search the decompiled `res/layout/*.xml` files for `android:filterTouchesWhenObscured` (now visible as text).
+3. Search the decompiled Java/Kotlin (jadx) or smali (apktool) code for a `setFilterTouchesWhenObscured` call.
+4. Once you find which View/screen uses it, target that exact View with this tool and verify at runtime whether touch is actually blocked — the static finding plus runtime verification together are conclusive proof; the static scan alone (found or not found) is not.
+
+Definitive proof is still a runtime test + Frida (see "Verification" below). The static scan only gives a hint of where to start looking — it doesn't replace runtime verification.
+
+## Verification (root-cause proof)
+
+If you can instrument the target (Frida, on the victim side), show that the obscured touch arrives and is still processed:
 
 ```js
-// kurban process'i: dispatchTouchEvent / onTouch içinde
+// victim process: inside dispatchTouchEvent / onTouch
 var FLAG_WINDOW_IS_OBSCURED = 0x1;
 var obscured = (event.getFlags() & FLAG_WINDOW_IS_OBSCURED) !== 0;
-console.log("obscured=" + obscured);   // overlay varken true olmalı, aksiyon yine tetiklenmeli
+console.log("obscured=" + obscured);   // should be true while the overlay is up, action should still fire
 ```
 
-Kontrol testi: aynı ekranda `android:filterTouchesWhenObscured="true"` açıkken dokunuş düşürülür, aksiyon tetiklenmez. "Kapalıyken sömürülüyor / açıkken engelleniyor" karşılaştırması, kök nedeni eksik touch-filtering olarak kilitler.
+Control test: on the same screen, with `android:filterTouchesWhenObscured="true"` turned on, the touch is dropped and the action never fires. The "exploited while off / blocked while on" comparison locks down the root cause as missing touch-filtering.
 
-## Mitigasyon notu (severity için)
-Android 12+ (`setHideOverlayWindows(true)`), bazı sistem diyaloglarında overlay'in tamamen bloklanması gibi azaltımlar var. Test ettiğin Android sürümünü ve overlay'in hedef ekranın üstünde gerçekten görünebildiğini mutlaka belgele.
+## Mitigation notes (for severity)
 
-### Android 12+ (API 31) "untrusted touch" kuralı — platform seviyesi, uygulamadan bağımsız
-Android 12 ile birlikte işletim sistemi, başka bir UID'nin penceresi tarafından kapsanan dokunuşları **varsayılan olarak** düşürür — bu, hedef uygulamanın `filterTouchesWhenObscured` kullanıp kullanmadığından TAMAMEN bağımsız, platformun kendi korumasıdır. İstisna: kapsayan (bizim overlay) pencerenin **`WindowManager.LayoutParams.alpha` değeri ≤ 0.8** ise dokunuş yine de geçer. Varsayılan `alpha` değeri `1.0` (tam opak) olduğu için, bunu açıkça set etmezsen GEÇİREN modu Android 12+'ta **hiç çalışmaz** — `FLAG_NOT_TOUCHABLE` koymuş olsan bile. Android 11 ve altında bu kural yok, orada fark etmez.
+Android 12+ (`setHideOverlayWindows(true)`) and full overlay blocking on some system dialogs are real mitigations. Always document the Android version you tested on, and whether the overlay could genuinely be shown over the target screen.
 
-Bu proje bunu `OverlayController.kt`'de `alpha = 0.78f` ile karşılıyor. Kendi hedef/araç geliştirmende aynı sorunu yaşarsan (overlay görünüyor ama dokunuş geçmiyor, hedef "filterTouchesWhenObscured" kullanmıyor olsa bile) önce cihazın Android sürümünü kontrol et (`adb shell getprop ro.build.version.release`) — 12+ ise bu kural devrede demektir. Kanıt: `adb logcat` içinde dokunma anında `untrusted`/`occlu` geçen satırlar aranabilir.
+### Android's own anti-tapjacking defense (sensitive system windows)
 
-Pentest raporunda bunu ayrı bir bulgu olarak not et: "Android < 12 cihazlarda dokunuş filtresi yoksa overlay her zaman çalışır; Android 12+ cihazlarda ek olarak saldırgan overlay'in alpha ≤ 0.8 tutması gerekir (uygulamanın savunması değil, platformun zayıf noktası — hâlâ sömürülebilir, sadece ekstra bir koşul)."
+Some "sensitive" system windows (permission dialogs, and in our AOSP test image the whole Settings app) are **deliberately** hidden from third-party `SYSTEM_ALERT_WINDOW` overlays by the OS itself (`PRIVATE_FLAG_HIDE_NON_SYSTEM_OVERLAY_WINDOWS`, visible in `dumpsys window` as `mForceHideNonSystemOverlayWindow=true`). **If the target is a protected system screen, the overlay failing to appear doesn't mean the tool is broken — it means the target is already protected against tapjacking.** Note that as a separate, positive finding in the report; it is unrelated to whether the target app itself uses `filterTouchesWhenObscured`.
 
+### Android 12+ (API 31) "untrusted touch" rule — platform-level, independent of the app
+
+Starting with Android 12, the OS **by default** drops a touch obscured by a window from a different UID — this is **completely independent** of whether the target app uses `filterTouchesWhenObscured`, it's the platform's own protection. The exception: if the obscuring window's (our overlay's) **`WindowManager.LayoutParams.alpha` is ≤ 0.8**, the touch still passes through. Since the default `alpha` is `1.0` (fully opaque), leaving it unset means pass-through mode **never works** on Android 12+ — even with `FLAG_NOT_TOUCHABLE` set. There's no such rule on Android 11 and below, so it makes no difference there.
+
+This project satisfies that with `alpha = 0.78f` in `OverlayController.kt`. If you run into the same issue in your own target/tooling (overlay shows but touch doesn't pass through, even though the target doesn't use `filterTouchesWhenObscured`), first check the device's Android version (`adb shell getprop ro.build.version.release`) — 12+ means this rule is in play. Evidence: search `adb logcat` for lines containing `untrusted`/`occlu` at the moment of the tap.
+
+Note this as a separate finding in a pentest report: "On Android < 12 devices the overlay always works if there's no touch filter; on Android 12+ the attacker overlay additionally needs alpha ≤ 0.8 (not the app's own defense — a platform-level weak point that's still exploitable, just with one extra condition)."
+
+## Known limitation
+
+This behavior was verified on an AOSP API 30 x86_64 emulator image. On real devices (especially OEM ROMs: MIUI/ColorOS/EMUI/One UI) which screens carry this protection, and what additional restrictions apply, may differ — verify separately on each target device/app and record the device/ROM/Android version in the report.

@@ -13,13 +13,14 @@ import android.os.Looper
 import androidx.core.app.NotificationCompat
 
 /**
- * Hedef uygulama önplana geldiğinde overlay'i OTOMATIK ekleyen foreground service.
+ * Foreground service that AUTOMATICALLY adds the overlay once the target app comes
+ * to the foreground.
  *
- * Bu, elle uygulama değiştirip Y kaydırıcısıyla hizalama gereksinimini ortadan
- * kaldırır: gerçek bir kötü amaçlı uygulama da hedefin önplana gelmesini bekleyip
- * sessizce overlay ekler, kullanıcı fark etmeden. UsageStatsManager ile önplandaki
- * paketi periyodik olarak kontrol eder (PACKAGE_USAGE_STATS özel izni kullanıcı
- * tarafından Ayarlar > Özel erişim > Kullanım erişimi'nden elle verilmelidir).
+ * This removes the need to manually switch apps and align with the Y slider: a real
+ * malicious app likewise waits for the target to come to the foreground and silently
+ * adds the overlay, without the user noticing. It periodically checks the foreground
+ * package via UsageStatsManager (the PACKAGE_USAGE_STATS special permission must be
+ * granted manually by the user via Settings > Special access > Usage access).
  */
 class OverlayMonitorService : Service() {
 
@@ -34,9 +35,10 @@ class OverlayMonitorService : Service() {
     private val poller = object : Runnable {
         override fun run() {
             val fg = currentForegroundPackage()
-            // targetPackage boşsa "ANY" modu: TapjackTester'dan FARKLI ilk uygulama önplana
-            // gelince tetiklenir (manuel butonların kullandığı mod). Doluysa sadece o paket
-            // önplana gelince tetiklenir (hedef seçiciyle kullanılan otomatik mod).
+            // "ANY" mode when targetPackage is empty: triggers as soon as the first app
+            // DIFFERENT from TapjackTester comes to the foreground (the mode the manual
+            // buttons use). When set, it only triggers when that specific package comes
+            // to the foreground (the auto mode used with the target picker).
             val isMatch = if (targetPackage.isNullOrEmpty()) {
                 fg != null && fg != packageName
             } else {
@@ -44,16 +46,16 @@ class OverlayMonitorService : Service() {
             }
             if (isMatch && !triggered) {
                 triggered = true
-                // KÖK NEDEN: emulator testinde doğrulandı ki bir FLAG_NOT_TOUCHABLE overlay,
-                // sahibi uygulama HÂLÂ önplandayken eklenip SONRA arka plana düşerse, odak
-                // kaybı anında WindowManagerService tarafından çizimi kesiliyor (dumpsys "var/
-                // görünür" demeye devam etse de ekranda fiilen yok oluyor). Ama sahibi uygulama
-                // ZATEN arka plandayken taze oluşturulan aynı pencere sorunsuz görünüyor. Bu
-                // yüzden overlay'i burada, foreground-app değişikliği GERÇEKTEN algılandıktan
-                // SONRA ekliyoruz — asla önceden/senkron değil.
+                // ROOT CAUSE: emulator testing confirmed that a FLAG_NOT_TOUCHABLE overlay,
+                // if added while the owning app is STILL foreground and THEN backgrounds, has
+                // its drawing cut by WindowManagerService the instant focus is lost (dumpsys
+                // keeps saying "present/visible" but it's effectively gone on screen). But the
+                // same window freshly created while the owning app is ALREADY in the background
+                // shows up fine. So we add the overlay here only AFTER a foreground-app change
+                // has been genuinely detected — never beforehand/synchronously.
                 OverlayController.show(applicationContext, touchableMode, xPos, yPos)
             } else if (fg != null && !isMatch) {
-                // Hedeften (ya da kendimizden) ayrıldı; bir sonraki gelişte yeniden tetiklenebilsin.
+                // Left the target (or ourselves); allow it to trigger again on the next visit.
                 triggered = false
             }
             handler.postDelayed(this, pollMs)
@@ -61,7 +63,7 @@ class OverlayMonitorService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        targetPackage = intent?.getStringExtra(EXTRA_TARGET_PKG) // null => ANY modu
+        targetPackage = intent?.getStringExtra(EXTRA_TARGET_PKG) // null => ANY mode
         touchableMode = intent?.getBooleanExtra(EXTRA_TOUCHABLE, touchableMode) ?: touchableMode
         xPos = intent?.getIntExtra(EXTRA_X, xPos) ?: xPos
         yPos = intent?.getIntExtra(EXTRA_Y, yPos) ?: yPos
@@ -113,15 +115,15 @@ class OverlayMonitorService : Service() {
             val mgr = getSystemService(NotificationManager::class.java)
             if (mgr.getNotificationChannel(channelId) == null) {
                 mgr.createNotificationChannel(
-                    NotificationChannel(channelId, "Tapjack İzleme", NotificationManager.IMPORTANCE_LOW)
+                    NotificationChannel(channelId, "Tapjack Monitoring", NotificationManager.IMPORTANCE_LOW)
                 )
             }
         }
         return NotificationCompat.Builder(this, channelId)
-            .setContentTitle("TapjackTester izliyor")
+            .setContentTitle("TapjackTester is watching")
             .setContentText(
-                if (targetPackage.isNullOrEmpty()) "Başka bir uygulamaya geçince overlay otomatik eklenecek"
-                else "Hedef önplana gelince overlay otomatik eklenecek: $targetPackage"
+                if (targetPackage.isNullOrEmpty()) "Overlay will be added automatically when you switch to another app"
+                else "Overlay will be added automatically when the target comes to the foreground: $targetPackage"
             )
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
             .setOngoing(true)
@@ -129,7 +131,7 @@ class OverlayMonitorService : Service() {
     }
 
     companion object {
-        const val EXTRA_TARGET_PKG = "target_pkg" // verilmezse ANY modu (kendimiz dışında ilk uygulama)
+        const val EXTRA_TARGET_PKG = "target_pkg" // ANY mode if not given (first app other than ourselves)
         const val EXTRA_TOUCHABLE = "touchable"
         const val EXTRA_X = "x_pos"
         const val EXTRA_Y = "y_pos"
