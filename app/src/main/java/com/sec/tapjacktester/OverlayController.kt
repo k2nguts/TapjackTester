@@ -12,10 +12,10 @@ import android.view.WindowManager
 import android.widget.TextView
 
 /**
- * Uygulama boyunca TEK bir overlay penceresini Activity ve Service arasında paylaşan
- * singleton kontrolcü. Bir Activity kapanıp açılsa da (bkz. MainActivity.onDestroy),
- * aynı overlay durumu burada yaşar; pencere yalnızca remove() açıkça çağrılınca veya
- * process tamamen öldüğünde kaybolur.
+ * Singleton controller that shares ONE overlay window across the Activity and the Service
+ * for the whole app. Even if an Activity closes and reopens (see MainActivity.onDestroy),
+ * the same overlay state lives here; the window disappears only when remove() is called
+ * explicitly, or when the process is fully killed.
  */
 object OverlayController {
     private var decoy: TextView? = null
@@ -24,10 +24,10 @@ object OverlayController {
     private val fakeFeedbackHandler = Handler(Looper.getMainLooper())
     private const val FAKE_FEEDBACK_DELAY_MS = 2800L
 
-    // x=0 (tam sol kenar) KASITLI DEĞİL: Android'in geri-gitme (back gesture) kenar şeridi
-    // orada sistemle çakışıp dokunuşu overlay'e ulaştırmayabiliyor (özellikle sürükleme
-    // sırasında ilk ACTION_DOWN kaybolur, "sürükleyemiyorum" şikayetinin asıl nedeni budur).
-    // Varsayılanı kenardan güvenli mesafede başlatıyoruz.
+    // x=0 (flush against the left edge) is NOT intentional: Android's back-gesture edge strip
+    // can collide with it there and swallow the touch before it reaches the overlay (the first
+    // ACTION_DOWN is lost during dragging in particular — this is the real cause of the
+    // "I can't drag it" complaint). We start the default at a safe distance from the edge.
     @Volatile var xPos: Int = 120
     @Volatile var yPos: Int = 900
     @Volatile var touchable: Boolean = false
@@ -36,28 +36,29 @@ object OverlayController {
     val isShowing: Boolean get() = decoy != null
 
     /**
-     * draggable=true: konumlandırma modu. Pencere her zaman dokunulabilir açılır (sürüklemek
-     * için), tıklama geri bildirimi YOKTUR. Kullanıcı decoy'u parmakla istediği yere taşır;
-     * x/y burada canlı güncellenir. draggable=false: gerçek test modu — touchableMode'a göre
-     * GEÇİREN (FLAG_NOT_TOUCHABLE) ya da YAKALAYAN (tıklanınca "ÖDÜL ALINDI" olur) davranır.
+     * draggable=true: positioning mode. The window always opens touchable (so it can be
+     * dragged), there is NO click feedback. The user moves the decoy wherever they want with
+     * their finger; x/y are updated live here. draggable=false: real test mode — behaves as
+     * pass-through (FLAG_NOT_TOUCHABLE) or capturing (becomes "REWARD CLAIMED" on tap)
+     * depending on touchableMode.
      */
     fun show(context: Context, touchableMode: Boolean, x: Int = xPos, y: Int = yPos, draggable: Boolean = false) {
         val appContext = context.applicationContext
         wm = appContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        remove() // her zaman tek overlay
+        remove() // always a single overlay
 
         touchable = touchableMode
         xPos = x
         yPos = y
 
         val view = TextView(appContext).apply {
-            text = if (draggable) "🎁 ÖDÜLÜ AL\n(parmağınla sürükle)" else "🎁 ÖDÜLÜ AL"
+            text = if (draggable) "🎁 CLAIM REWARD\n(drag with your finger)" else "🎁 CLAIM REWARD"
             setBackgroundColor(Color.argb(220, 30, 160, 60))
             setTextColor(Color.WHITE)
             textSize = 18f
             gravity = Gravity.CENTER
-            // Konumlandırma modunda dokunuş hedefi KASITLI büyük: parmakla tam isabet
-            // ettirememe şikayetinin önüne geçmek için geniş dolgu + minimum boyut.
+            // The touch target is DELIBERATELY large in positioning mode: generous padding
+            // + a minimum size, to head off the "can't hit it precisely with my finger" complaint.
             val pad = if (draggable) 90 else 70
             setPadding(pad, pad, pad, pad)
             if (draggable) {
@@ -68,12 +69,12 @@ object OverlayController {
 
         var flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
         if (!touchableMode && !draggable) {
-            // Dokunuş overlay'den GEÇER, alttaki hedef uygulamaya düşer.
+            // Touch PASSES THROUGH the overlay, falls onto the target app underneath.
             flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
         }
-        // draggable modda sürükleyebilmek için pencere HER ZAMAN dokunulabilir olmalı,
-        // touchableMode GEÇİREN seçilmiş olsa bile (asıl GEÇİREN davranışı yalnızca
-        // konum sabitlenip gerçek test başladığında devreye girer).
+        // In draggable mode the window must ALWAYS be touchable so it can be dragged, even if
+        // pass-through was selected as touchableMode (the actual pass-through behavior only
+        // kicks in once the position is locked and the real test starts).
 
         val p = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -85,18 +86,19 @@ object OverlayController {
             gravity = Gravity.TOP or Gravity.START
             this.x = x
             this.y = y
-            // KRİTİK (Android 12+ / API 31): "block untrusted touches" kuralı, başka bir UID'nin
-            // penceresi tarafından kapsanan dokunuşu SİSTEM seviyesinde düşürür — FLAG_NOT_TOUCHABLE
-            // fark etmez. İstisna: kapsayan pencerenin (bizim overlay) alpha'sı <= 0.8 ise dokunuş
-            // yine de geçer. Varsayılan alpha 1.0 (tam opak) olduğu için bunu set etmezsek GEÇİREN
-            // modu Android 12+'ta HİÇ çalışmaz (Android 11 ve altında bu kural yok, orada fark etmez).
+            // CRITICAL (Android 12+ / API 31): the "block untrusted touches" rule drops, at the
+            // SYSTEM level, a touch obscured by a window from a different UID — FLAG_NOT_TOUCHABLE
+            // makes no difference. Exception: if the obscuring window's (our overlay's) alpha is
+            // <= 0.8, the touch still passes through. The default alpha is 1.0 (fully opaque), so
+            // without setting this, pass-through mode NEVER works on Android 12+ (no such rule on
+            // Android 11 and below, so it doesn't matter there).
             alpha = 0.78f
         }
 
         if (draggable) {
             val metrics = appContext.resources.displayMetrics
-            // Kenar payı: Android'in geri-gitme (back gesture) kenar şeridine dokunuşun
-            // tekrar düşmesini önlemek için decoy'u ekranın en kenarına sürüklenmekten alıkoyar.
+            // Edge margin: keeps the decoy from being dragged flush against the screen edge,
+            // to avoid the touch falling into the back-gesture edge strip again.
             val edgeMargin = 48
             val maxX = (metrics.widthPixels - edgeMargin).coerceAtLeast(edgeMargin)
             val maxY = (metrics.heightPixels - edgeMargin).coerceAtLeast(edgeMargin)
@@ -126,26 +128,25 @@ object OverlayController {
                         runCatching { wm?.updateViewLayout(v, p) }
                         true
                     }
-                    else -> moved // tüket, konumlandırma modunda tıklama efekti yok
+                    else -> moved // consume, no click effect in positioning mode
                 }
             }
         } else if (touchableMode) {
-            // YAKALAYAN: pencere dokunuşu GERÇEKTEN alıyor, click olayı gerçek — bu yüzden
-            // geri bildirim doğrudan tıklamaya bağlı.
+            // CAPTURING: the window REALLY receives the touch, the click event is real — so
+            // feedback is tied directly to the click.
             view.setOnClickListener {
-                view.text = "🎁 ÖDÜL ALINDI ✓"
+                view.text = "🎁 REWARD CLAIMED ✓"
                 view.setBackgroundColor(Color.argb(220, 20, 120, 45))
             }
         } else {
-            // GEÇİREN: FLAG_NOT_TOUCHABLE yüzünden pencere dokunuşu HİÇ ALMAZ — "tıklandı"
-            // bilgisi overlay'e asla ulaşmaz (gerçek saldırgan da bunu bilemez). Bu yüzden
-            // gerçek kötü amaçlı uygulamaların yaptığı gibi SÜREYE dayalı sahte geri bildirim
-            // kullanıyoruz: kullanıcı muhtemelen dokunmuştur varsayımıyla, kısa gecikmeyle
-            // metni otomatik "alındı"ya çeviriyoruz — asıl tıklama bu sırada sessizce
-            // altındaki hedefe gitmiş oluyor.
+            // PASS-THROUGH: because of FLAG_NOT_TOUCHABLE the window NEVER receives touch — the
+            // "it was tapped" information never reaches the overlay (a real attacker can't know
+            // either). So, like real malicious apps do, we use TIME-based fake feedback: assuming
+            // the user has probably tapped, we flip the text to "claimed" after a short delay —
+            // the actual tap has meanwhile silently gone to the target underneath.
             fakeFeedbackHandler.postDelayed({
                 if (decoy === view) {
-                    view.text = "🎁 ÖDÜL ALINDI ✓"
+                    view.text = "🎁 REWARD CLAIMED ✓"
                     view.setBackgroundColor(Color.argb(220, 20, 120, 45))
                 }
             }, FAKE_FEEDBACK_DELAY_MS)

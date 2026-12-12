@@ -5,24 +5,25 @@ import java.io.File
 import java.util.zip.ZipFile
 
 /**
- * HAFİF statik tarama: hedef APK'nın dex ve derlenmiş kaynaklarının (resources.arsc,
- * res/ klasöründeki derlenmiş .xml dosyaları) ham byte akışında "filterTouchesWhenObscured"
- * string referansını arar.
+ * LIGHTWEIGHT static scan: searches the raw byte stream of the target APK's dex files and
+ * compiled resources (resources.arsc, compiled .xml files under res/) for a
+ * "filterTouchesWhenObscured" string reference.
  *
- * ÖNEMLİ KAVRAM DÜZELTMESİ: filterTouchesWhenObscured bir AndroidManifest.xml
- * özniteliği DEĞİLDİR. Tek tek View'lara (genelde layout XML'de bir Button/ViewGroup
- * üzerinde) uygulanan bir özelliktir ve manifest'te hiçbir şekilde görünmez. Bu yüzden
- * "manifest'te var mı" diye bakmak teknik olarak anlamsızdır — gerçek sinyal derlenmiş
- * dex bytecode'unda (setFilterTouchesWhenObscured çağrısı / attr adı) veya derlenmiş
- * layout XML'lerinde bu attribute adının geçip geçmemesidir.
+ * IMPORTANT CONCEPT CORRECTION: filterTouchesWhenObscured is NOT an AndroidManifest.xml
+ * attribute. It's a property applied to individual Views (usually a Button/ViewGroup in a
+ * layout XML) and never appears in the manifest at all. So checking "is it in the manifest"
+ * is technically meaningless — the real signal is whether this attribute name appears in the
+ * compiled dex bytecode (a setFilterTouchesWhenObscured call / attr name) or in compiled
+ * layout XML files.
  *
- * Bu tarama SADECE BİR HEURİSTİKTİR:
- *   - String BULUNAMADI  -> uygulama bu korumayı HİÇBİR YERDE kullanmıyor demektir
- *                           (güçlü, güvenilir negatif sinyal).
- *   - String BULUNDU     -> korumanın KODDA bir yerde kullanıldığını gösterir ama
- *                           TAM OLARAK HASSAS EKRANDAKİ View'a uygulandığını KANITLAMAZ.
- * Kesin kanıt yalnızca bu araçla yapılan runtime testi + Frida ile FLAG_WINDOW_IS_OBSCURED
- * doğrulamasından gelir (bkz. README "Doğrulama" bölümü).
+ * This scan is ONLY A HEURISTIC, with a real blind spot:
+ *   - String NOT FOUND -> only means no programmatic call was seen; it CANNOT see
+ *                         XML-defined usage, since compiled layout XML stores the attribute
+ *                         as a numeric resource ID, not its name. Weak negative signal.
+ *   - String FOUND     -> shows the protection is used SOMEWHERE in the code, but does
+ *                         NOT PROVE it's applied to the exact View on the sensitive screen.
+ * Definitive proof only comes from a runtime test with this tool + a FLAG_WINDOW_IS_OBSCURED
+ * check via Frida (see the README's "Verification" section).
  */
 object ApkStaticScanner {
 
@@ -77,10 +78,10 @@ object ApkStaticScanner {
             }
         } catch (se: SecurityException) {
             readable = false
-            err = "APK dosyasına erişim engellendi: ${se.message}"
+            err = "Access to the APK file was denied: ${se.message}"
         } catch (io: Exception) {
             readable = false
-            err = "APK okunamadı: ${io.message}"
+            err = "Could not read the APK: ${io.message}"
         }
 
         return ScanResult(
@@ -96,7 +97,7 @@ object ApkStaticScanner {
         )
     }
 
-    /** Dex/kaynak byte dizisinde ASCII alt-dizi arar (dex MUTF-8 Latin aralığında ASCII ile aynıdır). */
+    /** Searches a dex/resource byte array for an ASCII substring (dex MUTF-8 matches ASCII in the Latin range). */
     private fun containsAscii(haystack: ByteArray, needle: String): Boolean {
         val n = needle.toByteArray(Charsets.US_ASCII)
         if (n.isEmpty() || haystack.size < n.size) return false

@@ -7,15 +7,15 @@
          note that fact in the report, it affects severity. -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
 
-    <!-- Otomatik tetikleme: hedef uygulama önplana geldiğinde algılamak için.
-         Özel app-op izni; kullanıcı Ayarlar > Özel erişim > Kullanım erişimi'nden
-         elle açmalıdır, kod ile verilemez. -->
+    <!-- Auto-trigger: to detect when the target app comes to the foreground.
+         A special app-op permission; the user must turn it on manually via
+         Settings > Special access > Usage access, it cannot be granted by code. -->
     <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS"
         tools:ignore="ProtectedPermissions"/>
 
-    <!-- Hedef uygulamayı seçmek için kurulu tüm uygulamaları listelemek gerekiyor.
-         Bu araç sideload edilir, Play Store'a yüklenmez; bu yüzden QUERY_ALL_PACKAGES
-         kısıtlaması burada endişe konusu değildir. -->
+    <!-- Need to list all installed apps to pick a target. This tool is sideloaded,
+         not published on the Play Store, so the QUERY_ALL_PACKAGES restriction is
+         not a concern here. -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"
         tools:ignore="QueryAllPackagesPermission"/>
 
