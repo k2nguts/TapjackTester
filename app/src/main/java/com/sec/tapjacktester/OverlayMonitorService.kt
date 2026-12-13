@@ -7,6 +7,7 @@ import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -29,6 +30,7 @@ class OverlayMonitorService : Service() {
     private var touchableMode: Boolean = false
     private var xPos: Int = 0
     private var yPos: Int = 900
+    private var exactBounds: Rect? = null
     private var triggered = false
     private val pollMs = 800L
 
@@ -53,7 +55,7 @@ class OverlayMonitorService : Service() {
                 // same window freshly created while the owning app is ALREADY in the background
                 // shows up fine. So we add the overlay here only AFTER a foreground-app change
                 // has been genuinely detected — never beforehand/synchronously.
-                OverlayController.show(applicationContext, touchableMode, xPos, yPos)
+                OverlayController.show(applicationContext, touchableMode, xPos, yPos, exactBounds = exactBounds)
             } else if (fg != null && !isMatch) {
                 // Left the target (or ourselves); allow it to trigger again on the next visit.
                 triggered = false
@@ -62,11 +64,13 @@ class OverlayMonitorService : Service() {
         }
     }
 
+    @Suppress("DEPRECATION")
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         targetPackage = intent?.getStringExtra(EXTRA_TARGET_PKG) // null => ANY mode
         touchableMode = intent?.getBooleanExtra(EXTRA_TOUCHABLE, touchableMode) ?: touchableMode
         xPos = intent?.getIntExtra(EXTRA_X, xPos) ?: xPos
         yPos = intent?.getIntExtra(EXTRA_Y, yPos) ?: yPos
+        exactBounds = intent?.getParcelableExtra(EXTRA_BOUNDS) ?: exactBounds
         triggered = false
 
         if (Build.VERSION.SDK_INT >= 34) {
@@ -135,6 +139,7 @@ class OverlayMonitorService : Service() {
         const val EXTRA_TOUCHABLE = "touchable"
         const val EXTRA_X = "x_pos"
         const val EXTRA_Y = "y_pos"
+        const val EXTRA_BOUNDS = "exact_bounds" // optional Rect; overrides x/y when present
         private const val NOTIF_ID = 42
     }
 }

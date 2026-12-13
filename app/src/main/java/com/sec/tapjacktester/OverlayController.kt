@@ -3,6 +3,8 @@ package com.sec.tapjacktester
 import android.content.Context
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Rect
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
@@ -33,6 +35,17 @@ object OverlayController {
     @Volatile var touchable: Boolean = false
         private set
 
+    // Real on-screen rect of the overlay window, filled in AFTER layout (see show()).
+    // TapLoggerService compares a clicked view's bounds against this to decide
+    // COVERED / PARTIAL / OUTSIDE — i.e. whether the tap was actually under the decoy.
+    @Volatile private var lastRect: Rect? = null
+    val overlayRect: Rect? get() = lastRect
+
+    // Window alpha actually used for the real (non-positioning) test. Kept here, not just
+    // hardcoded in show(), so the evidence panel / tap log can report the exact value used
+    // (Android 12+ only lets touches pass through an obscuring window when alpha <= 0.8).
+    const val OVERLAY_ALPHA = 0.78f
+
     val isShowing: Boolean get() = decoy != null
 
     /**
@@ -42,14 +55,25 @@ object OverlayController {
      * pass-through (FLAG_NOT_TOUCHABLE) or capturing (becomes "REWARD CLAIMED" on tap)
      * depending on touchableMode.
      */
-    fun show(context: Context, touchableMode: Boolean, x: Int = xPos, y: Int = yPos, draggable: Boolean = false) {
+    fun show(
+        context: Context,
+        touchableMode: Boolean,
+        x: Int = xPos,
+        y: Int = yPos,
+        draggable: Boolean = false,
+        // Exact on-screen bounds to cover, e.g. copied from a TapLoggerService log line or
+        // ClickHistory ("Add from recent click"). When set, the window is sized and placed to
+        // match this rect exactly instead of WRAP_CONTENT — needed to reliably cover a specific
+        // real control rather than approximating it by eye.
+        exactBounds: Rect? = null,
+    ) {
         val appContext = context.applicationContext
         wm = appContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager
         remove() // always a single overlay
 
         touchable = touchableMode
-        xPos = x
-        yPos = y
+        xPos = exactBounds?.left ?: x
+        yPos = exactBounds?.top ?: y
 
         val view = TextView(appContext).apply {
             text = if (draggable) "🎁 CLAIM REWARD\n(drag with your finger)" else "🎁 CLAIM REWARD"
@@ -67,7 +91,9 @@ object OverlayController {
             }
         }
 
-        var flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        var flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
         if (!touchableMode && !draggable) {
             // Touch PASSES THROUGH the overlay, falls onto the target app underneath.
             flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
@@ -77,22 +103,30 @@ object OverlayController {
         // kicks in once the position is locked and the real test starts).
 
         val p = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
+            exactBounds?.width() ?: WindowManager.LayoutParams.WRAP_CONTENT,
+            exactBounds?.height() ?: WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, // API 26+
             flags,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            this.x = x
-            this.y = y
+            // FLAG_LAYOUT_IN_SCREEN (+ NO_LIMITS) is REQUIRED for x/y to mean actual screen
+            // coordinates. Without it, the system insets the window under the status bar, so an
+            // exactBounds-placed overlay (bounds taken straight from an accessibility event / the
+            // tap log, which ARE absolute screen coordinates) lands tens of pixels too low —
+            // confirmed on-device: a target rect of y=526 was placed at y=589 before this fix.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            }
+            this.x = xPos
+            this.y = yPos
             // CRITICAL (Android 12+ / API 31): the "block untrusted touches" rule drops, at the
             // SYSTEM level, a touch obscured by a window from a different UID — FLAG_NOT_TOUCHABLE
             // makes no difference. Exception: if the obscuring window's (our overlay's) alpha is
             // <= 0.8, the touch still passes through. The default alpha is 1.0 (fully opaque), so
             // without setting this, pass-through mode NEVER works on Android 12+ (no such rule on
             // Android 11 and below, so it doesn't matter there).
-            alpha = 0.78f
+            alpha = OVERLAY_ALPHA
         }
 
         if (draggable) {
@@ -155,6 +189,23 @@ object OverlayController {
         wm?.addView(view, p)
         decoy = view
         params = p
+        lastRect = null
+        // Measured bounds aren't valid until after the next layout pass, so read them on
+        // the NEXT frame rather than right here (location would still be (0,0)/unsized).
+        view.post {
+            if (decoy === view) {
+                val loc = IntArray(2)
+                view.getLocationOnScreen(loc)
+                lastRect = Rect(loc[0], loc[1], loc[0] + view.width, loc[1] + view.height)
+                TapLog.line(
+                    "[overlay] shown rect=${lastRect} alpha=$OVERLAY_ALPHA mode=" +
+                        if (draggable) "positioning" else if (touchableMode) "CAPTURING" else "PASS-THROUGH"
+                )
+                if (exactBounds != null && exactBounds != lastRect) {
+                    TapLog.line("[warn] requested bounds=$exactBounds but system placed window at ${lastRect}")
+                }
+            }
+        }
     }
 
     fun updateY(y: Int) {
@@ -166,8 +217,11 @@ object OverlayController {
 
     fun remove() {
         fakeFeedbackHandler.removeCallbacksAndMessages(null)
+        val wasShowing = decoy != null
         decoy?.let { v -> runCatching { wm?.removeView(v) } }
         decoy = null
         params = null
+        lastRect = null
+        if (wasShowing) TapLog.line("[overlay] removed")
     }
 }

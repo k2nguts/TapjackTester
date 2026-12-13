@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">TapjackTester</string>
+    <string name="tap_logger_description">
+        Authorized security-testing aid. While enabled, TapjackTester logs which click/long-click
+        events are delivered system-wide (package, view id/text, on-screen bounds) so a tester can
+        confirm whether a tap under this app\'s own overlay actually reached the obscured app.
+        No data is sent off-device; everything is written only to this app\'s own log file and the
+        in-app log panel. Disable it in Settings &gt; Accessibility when testing is finished.
+    </string>
+</resources>

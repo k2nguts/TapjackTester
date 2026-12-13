@@ -41,8 +41,25 @@ The `assembleDebug` output is auto-signed with the debug key and installs direct
 
 This still isn't a fully "weaponized" attack chain — there's a visible notification (required by Android for foreground services) and the user had to manually grant Usage access. Its purpose is to remove manual-alignment risk and make testing repeatable/reliable, not to prove "the user won't notice."
 
-**4) Evidence (for screenshots)**
-"Refresh evidence" fills one screen with: timestamp, device/Android version, target package/version/targetSdk, the static scan result, confirmation that the overlay permission was granted manually, usage-access permission status, and the current overlay mode/position. Designed to be screenshotted straight into a report — "it's on screen," not "I said so."
+**4) Tap logger (proof the tap reached the target)**
+
+Without this, "the tap went through" is only an assumption: pass-through mode uses `FLAG_NOT_TOUCHABLE`, so the overlay window itself never receives the touch and can't know what happened to it (hence the time-based "claimed" feedback text in pass-through mode — a real attacker can't know either). `TapLoggerService` is an `AccessibilityService` that gets a system-wide view of `TYPE_VIEW_CLICKED` / `TYPE_VIEW_LONG_CLICKED` / `TYPE_WINDOW_STATE_CHANGED` events, i.e. evidence of what was actually **delivered and handled**, independent of what the overlay itself can see.
+
+- **"Enable Tap Logger"** opens Settings > Accessibility; turn on "TapjackTester Tap Logger". On Android 13+, apps sideloaded outside the Play Store get "restricted settings" and the toggle may be greyed out — unlock it via App Info → ⋮ → *Allow restricted settings* (an `adb install` install is normally unaffected).
+- Every delivered click elsewhere on the device is logged and tagged against the overlay's **real on-screen rect** (measured after layout, not just the x/y you set):
+  - `COVERED` — the clicked view is fully inside the overlay → the touch went through an obscuring window from a different UID. **This is the finding.**
+  - `PARTIAL` — the view intersects the overlay but isn't fully inside it (the `IS_PARTIALLY_OBSCURED` scenario).
+  - `OUTSIDE` — no intersection with the overlay.
+  - `OFF` — no overlay was active.
+  - `UNKNOWN` — overlay active, but the event's source node/bounds were unavailable (e.g. a WebView/Compose/custom view, or the view already detached); the click **was** still delivered.
+- **"Add overlay from recent click..."** lists the last 15 clicks the logger saw elsewhere, each with its package, text and exact on-screen bounds, and re-places the overlay at those **exact bounds** — precise coverage of a specific real control instead of eyeballing x/y.
+- **"Clear log"** empties the in-memory/UI log (the file at `.../files/taps.log` keeps accumulating unless the app's storage is cleared).
+- The live log panel shows the last 80 lines, newest first, refreshed every second; it's also written to logcat (tag `TapjackTester`) and to `getExternalFilesDir()/taps.log` (readable via `adb shell cat` on most devices, or `adb logcat -s TapjackTester` if that path is restricted).
+
+**Limitation:** this sees `performClick()`/`performLongClick()` **events**, not raw touches. A view that consumes the touch without firing a click event (some custom/Compose/WebView/game content) produces no log line even if the touch was delivered — judge by the visible effect on screen in that case, and disable the tap logger and repeat the test if results look inconsistent (some targets behave differently while an accessibility service is enabled).
+
+**5) Evidence (for screenshots)**
+"Refresh evidence" fills one screen with: timestamp, device/Android version, target package/version/targetSdk, the static scan result, confirmation that the overlay permission was granted manually, usage-access permission status, the current overlay mode/position/alpha/measured rect, whether the tap logger is enabled, and a reminder of the manual `setHideOverlayWindows` check (bring the target to the foreground while a full overlay is showing; if the decoy disappears, the target is mitigated for that screen — see the `[window] foreground=...` lines in the tap log to correlate exactly when focus changed). Designed to be screenshotted straight into a report — "it's on screen," not "I said so."
 
 ### Modes
 - **Pass-through:** `FLAG_NOT_TOUCHABLE`. The decoy is purely visual; the touch falls through to the target underneath. This is the mode that proves a missing `filterTouchesWhenObscured`.

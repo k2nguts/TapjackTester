@@ -24,7 +24,7 @@
 
     <application
         android:allowBackup="false"
-        android:label="TapjackTester"
+        android:label="@string/app_name"
         android:theme="@android:style/Theme.DeviceDefault.Light">
 
         <activity
@@ -43,6 +43,21 @@
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="security-test-overlay-monitor"/>
+        </service>
+
+        <!-- Proves whether a tap under the overlay actually reached the target app: logs
+             delivered click/long-click events system-wide, tagged against the overlay's
+             current on-screen rect (COVERED/PARTIAL/OUTSIDE/UNKNOWN). See TapLoggerService. -->
+        <service
+            android:name=".TapLoggerService"
+            android:exported="false"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService"/>
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/tap_logger_config"/>
         </service>
     </application>
 </manifest>

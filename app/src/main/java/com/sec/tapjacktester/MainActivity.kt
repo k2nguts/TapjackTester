@@ -9,9 +9,13 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.Process
 import android.provider.Settings
 import android.view.View
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.view.accessibility.AccessibilityManager
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -37,7 +41,10 @@ import java.util.Locale
  *      apps and realign.
  *   3) Static scan: whether the target APK has a "filterTouchesWhenObscured" reference
  *      (heuristic; see ApkStaticScanner).
- *   4) A ready-made evidence panel for screenshots.
+ *   4) Tap logger: an AccessibilityService (TapLoggerService) that logs every click actually
+ *      DELIVERED elsewhere on the device and tags it COVERED/PARTIAL/OUTSIDE/UNKNOWN against
+ *      the overlay's real on-screen rect — proof the tap reached the target, not an assumption.
+ *   5) A ready-made evidence panel for screenshots.
  */
 class MainActivity : Activity() {
 
@@ -51,11 +58,33 @@ class MainActivity : Activity() {
     private lateinit var autoModeButton: Button
     private lateinit var confirmPositionButton: Button
     private lateinit var evidenceView: TextView
+    private lateinit var tapLoggerStatusView: TextView
+    private lateinit var tapLogView: TextView
+
+    private val uiHandler = Handler(Looper.getMainLooper())
+    private val logRefresher = object : Runnable {
+        override fun run() {
+            refreshTapLog()
+            uiHandler.postDelayed(this, 1000)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        TapLog.init(applicationContext)
         setContentView(buildUi())
         ensureOverlayPermission()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        uiHandler.post(logRefresher)
+        updateTapLoggerStatus()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        uiHandler.removeCallbacks(logRefresher)
     }
 
     // ---------------- UI ----------------
@@ -155,7 +184,49 @@ class MainActivity : Activity() {
             setOnClickListener { stopAutoMonitor() }
         })
 
-        root.addView(section("4) Evidence (for screenshots)"))
+        root.addView(section("4) Tap logger (proof the tap reached the target)"))
+        root.addView(TextView(this).apply {
+            text = "Accessibility service that logs every click actually DELIVERED elsewhere on the " +
+                "device, tagged COVERED/PARTIAL/OUTSIDE/UNKNOWN against the current overlay rect. " +
+                "This is the real evidence — without it, \"the tap went through\" is only an assumption."
+            textSize = 12f
+            setPadding(0, 0, 0, 12)
+        })
+        tapLoggerStatusView = TextView(this).apply {
+            text = "Tap logger: checking..."
+            setPadding(0, 0, 0, 8)
+        }
+        root.addView(tapLoggerStatusView)
+        root.addView(Button(this).apply {
+            text = "Enable Tap Logger (opens Accessibility settings)"
+            setOnClickListener {
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }
+        })
+        root.addView(Button(this).apply {
+            text = "Add overlay from recent click..."
+            setOnClickListener { showRecentClickPicker() }
+        })
+        root.addView(Button(this).apply {
+            text = "Clear log"
+            setOnClickListener {
+                TapLog.clear()
+                refreshTapLog()
+            }
+        })
+        root.addView(TextView(this).apply {
+            text = "\nLive log (newest first, last 80 lines):"
+            textSize = 12f
+            setPadding(0, 16, 0, 4)
+        })
+        tapLogView = TextView(this).apply {
+            text = ""
+            textSize = 11f
+            setTextIsSelectable(true)
+        }
+        root.addView(tapLogView)
+
+        root.addView(section("5) Evidence (for screenshots)"))
         root.addView(Button(this).apply {
             text = "Refresh evidence"
             setOnClickListener { refreshEvidence() }
@@ -317,6 +388,83 @@ class MainActivity : Activity() {
         Toast.makeText(this, "Stopped watching", Toast.LENGTH_SHORT).show()
     }
 
+    // ---------------- Tap logger ----------------
+
+    private fun isTapLoggerEnabled(): Boolean {
+        val am = getSystemService(ACCESSIBILITY_SERVICE) as AccessibilityManager
+        val enabledServices = am.getEnabledAccessibilityServiceList(
+            AccessibilityServiceInfo.FEEDBACK_ALL_MASK
+        )
+        return enabledServices.any {
+            it.resolveInfo.serviceInfo.packageName == packageName &&
+                it.resolveInfo.serviceInfo.name == TapLoggerService::class.java.name
+        }
+    }
+
+    private fun updateTapLoggerStatus() {
+        tapLoggerStatusView.text = if (isTapLoggerEnabled()) {
+            "Tap logger: ENABLED — taps delivered elsewhere on the device are being logged"
+        } else {
+            "Tap logger: NOT enabled — taps under the overlay will not be logged (tap \"Enable Tap Logger\")"
+        }
+    }
+
+    private fun refreshTapLog() {
+        updateTapLoggerStatus()
+        tapLogView.text = TapLog.recent(80).joinToString("\n")
+    }
+
+    /** Re-places the overlay at the EXACT bounds of a control the tap logger recently saw clicked. */
+    private fun showRecentClickPicker() {
+        val recent = ClickHistory.recent()
+        if (recent.isEmpty()) {
+            Toast.makeText(
+                this,
+                "No clicks logged yet — enable the tap logger and tap something in another app first",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+        val labels = recent.map { e ->
+            val b = e.bounds
+            "${e.pkg}: \"${e.text.ifBlank { e.className ?: "" }}\" " +
+                (if (b != null) "[${b.left},${b.top}][${b.right},${b.bottom}]" else "")
+        }.toTypedArray()
+
+        AlertDialog.Builder(this)
+            .setTitle("Place overlay over a recent click")
+            .setItems(labels) { _, idx ->
+                val entry = recent[idx]
+                val bounds = entry.bounds
+                if (bounds == null) {
+                    Toast.makeText(this, "No bounds recorded for that click", Toast.LENGTH_SHORT).show()
+                    return@setItems
+                }
+                if (!Settings.canDrawOverlays(this)) { ensureOverlayPermission(); return@setItems }
+                if (!ensureUsageAccess()) return@setItems
+                xPos = bounds.left
+                yPos = bounds.top
+                // Route through OverlayMonitorService in ANY mode, same as confirmPositionAndLaunch:
+                // adding the overlay here directly, while TapjackTester is still foreground, has its
+                // drawing CUT the instant we background (see OverlayMonitorService's "ROOT CAUSE" note,
+                // confirmed on-device below). The service re-adds it only once we're actually backgrounded.
+                val intent = Intent(this, OverlayMonitorService::class.java).apply {
+                    putExtra(OverlayMonitorService.EXTRA_TOUCHABLE, autoTouchable)
+                    putExtra(OverlayMonitorService.EXTRA_X, xPos)
+                    putExtra(OverlayMonitorService.EXTRA_Y, yPos)
+                    putExtra(OverlayMonitorService.EXTRA_BOUNDS, bounds)
+                }
+                startForegroundService(intent)
+                Toast.makeText(
+                    this,
+                    "Overlay will cover ${entry.pkg} \"${entry.text}\" — returning to target",
+                    Toast.LENGTH_LONG
+                ).show()
+                moveTaskToBack(true)
+            }
+            .show()
+    }
+
     // ---------------- Evidence panel ----------------
 
     private fun refreshEvidence() {
@@ -362,10 +510,22 @@ class MainActivity : Activity() {
         sb.append("Overlay status: ")
         sb.append(
             if (OverlayController.isShowing) {
-                "SHOWING (mode: ${if (OverlayController.touchable) "CAPTURING" else "PASS-THROUGH"}, x=${OverlayController.xPos}, y=${OverlayController.yPos})"
+                "SHOWING (mode: ${if (OverlayController.touchable) "CAPTURING" else "PASS-THROUGH"}, " +
+                    "alpha=${OverlayController.OVERLAY_ALPHA}, rect=${OverlayController.overlayRect ?: "(measuring...)"})"
             } else {
                 "overlay not currently shown"
             }
+        )
+        sb.append("\n")
+        sb.append("Tap logger (accessibility service): ")
+        sb.append(if (isTapLoggerEnabled()) "ENABLED — see the live log for COVERED/PARTIAL/OUTSIDE evidence" else "NOT enabled — enable it to get real delivery evidence instead of an assumption")
+        sb.append("\n")
+        sb.append(
+            "setHideOverlayWindows check (manual, API 31+): bring the target to the foreground " +
+                "WHILE a full-screen overlay is showing. If the decoy disappears while the target " +
+                "has focus, the target called Window.setHideOverlayWindows(true) and is mitigated " +
+                "for that screen — watch the \"[window] foreground=...\" lines in the tap log to see " +
+                "exactly when the target gained focus and correlate it with what you saw on screen."
         )
         sb.append("\n\nNOTE (IMPORTANT): filterTouchesWhenObscured is NOT an AndroidManifest.xml attribute ")
         sb.append("— the manifest holds app/component declarations; this is a property applied to individual ")
